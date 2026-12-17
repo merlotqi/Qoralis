@@ -1,5 +1,7 @@
-cmake_minimum_required(VERSION 3.10...3.24)
+cmake_minimum_required(VERSION 3.16...3.24)
 project(Qoralis LANGUAGES CXX C)
+
+include(CTest)
 
 find_package(Eigen3 REQUIRED)
 
