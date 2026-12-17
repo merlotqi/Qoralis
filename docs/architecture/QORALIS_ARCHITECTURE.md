@@ -852,11 +852,11 @@ Modules are separated by directory and `qoralis::<module>` namespace rather than
 
 ## 11.5 Current Implementation Status
 
-- `qoralis/model` contains the initial pure point-cloud core model: grid encoding, attribute schema/columns, SoA positions, point blocks, point cloud container, and floating-origin local frames.
-- `qoralis/memory` contains the initial memory foundation: aligned allocator interface and system allocator, move-only `Buffer`, const-correct `BufferView`/`ConstBufferView`, and intrusive `RefCounted`/`ref_ptr`. Weak references remain deferred.
-- `qoralis/core` contains initial foundation types: explicit `Status`/`ErrorCode`, `Version`, and strongly typed `Id`/`IdGenerator`.
-- `qoralis/npcf` contains an initial generic NPCF 0.2 storage engine: explicit schema/header/node/column serialization, memory-bounded external Morton sorting, block/column reader-writer access, previews, paged PointId reverse index, optional LZ4 compression, verification, and atomic publishing.
-- `qoralis/runtime` contains the initial out-of-core data runtime: category-based `MemoryManager` budgets, reference-counted `ResidentBlock` accounting, and a thread-safe bounded LRU `BlockCache` with pinning-aware eviction.
+- `qoralis/core` contains initial foundation types: `std::error_code`/`std::error_category`-based `ErrorCode`/`Error`/`Status`, `Version`, and strongly typed `Id`/`IdGenerator`.
+- `qoralis/memory` contains the initial memory foundation: aligned allocator interface and system allocator, move-only `Buffer` (with explicit clone), const-correct `BufferView`/`ConstBufferView`, and intrusive `RefCounted`/`ref_ptr` with a custom-destroy hook. Weak references remain deferred.
+- `qoralis/model` contains the initial pure point-cloud core model: grid encoding, attribute schema/columns, SoA positions backed by `memory::Buffer` with optional allocator injection, point blocks, move-only point cloud container, and floating-origin local frames.
+- `qoralis/npcf` contains an initial generic NPCF 0.2 storage engine: explicit schema/header/node/column serialization, memory-bounded external Morton sorting, block/column reader-writer access with attribute projection and selective leaf display reads, previews, paged PointId reverse index, optional LZ4 compression, verification, and atomic publishing.
+- `qoralis/runtime` contains the initial out-of-core data runtime: category-based `MemoryManager` budgets, reference-counted `ResidentBlock` accounting, and a thread-safe bounded LRU `BlockCache` with pinning-aware eviction and single-flight block loading.
 - All implemented modules are compiled into the single `qoralis` static library target and tested through `tests/unit/<module>/`.
 - `build-out/` holds a standalone 0.1 NPCF prototype (format, LAS adapter, CLI, viewer) used as the reference for the production NPCF storage engine.
 - NPCF format and storage details are specified in [NPCF.md](NPCF.md).

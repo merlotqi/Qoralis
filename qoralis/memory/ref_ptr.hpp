@@ -22,7 +22,8 @@ class RefCounted {
   void retain() const noexcept { ref_count_.fetch_add(1, std::memory_order_relaxed); }
 
   void release() const noexcept {
-    if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) delete this;
+    if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+      const_cast<RefCounted*>(this)->destroy();
   }
 
   [[nodiscard]] std::size_t use_count() const noexcept {
@@ -31,6 +32,10 @@ class RefCounted {
 
  protected:
   virtual ~RefCounted() = default;
+
+  // Override in allocator-backed or specially reclaimed objects. The default
+  // destroys the object with delete.
+  virtual void destroy() noexcept { delete this; }
 
  private:
   mutable std::atomic<std::size_t> ref_count_{0};

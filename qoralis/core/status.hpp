@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <exception>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
 
 namespace qoralis::core {
 
-enum class ErrorCode : std::uint32_t {
+enum class ErrorCode : int {
   Ok = 0,
   InvalidArgument,
   OutOfRange,
@@ -23,25 +26,54 @@ enum class ErrorCode : std::uint32_t {
 
 [[nodiscard]] std::string_view error_code_name(ErrorCode code) noexcept;
 
-// Explicit error state for API boundaries. Success is cheap (code only, no
-// heap allocation unless a message is present).
+// Custom std::error_category for Qoralis errors.
+[[nodiscard]] const std::error_category& error_category() noexcept;
+[[nodiscard]] std::error_code make_error_code(ErrorCode code) noexcept;
+
+// Exception used by internal APIs. It carries a structured std::error_code
+// while still integrating with std::exception / std::system_error.
+class Error : public std::system_error {
+ public:
+  explicit Error(ErrorCode code, const std::string& detail = {});
+  explicit Error(std::error_code code, const std::string& detail = {});
+
+  [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
+
+ private:
+  std::string detail_;
+};
+
+// Explicit error state for API boundaries. Success is cheap and carries no
+// heap allocation; failure wraps a standard std::error_code plus optional
+// human-readable detail.
 class Status {
  public:
-  [[nodiscard]] static Status ok() noexcept;
-  [[nodiscard]] static Status error(ErrorCode code, std::string message = {});
+  Status() noexcept;
+  Status(std::error_code code, std::string detail = {});
 
-  [[nodiscard]] bool is_ok() const noexcept { return code_ == ErrorCode::Ok; }
-  [[nodiscard]] ErrorCode code() const noexcept { return code_; }
+  [[nodiscard]] static Status ok() noexcept;
+  [[nodiscard]] static Status error(ErrorCode code, std::string detail = {});
+  [[nodiscard]] static Status error(std::error_code code, std::string detail = {});
+
+  [[nodiscard]] bool is_ok() const noexcept { return !code_; }
+  [[nodiscard]] std::error_code code() const noexcept { return code_; }
   [[nodiscard]] const std::string& message() const noexcept { return message_; }
   [[nodiscard]] std::string to_string() const;
 
   [[nodiscard]] explicit operator bool() const noexcept { return is_ok(); }
 
  private:
-  Status(ErrorCode code, std::string message) noexcept;
-
-  ErrorCode code_ = ErrorCode::Ok;
+  std::error_code code_;
   std::string message_;
 };
 
+// Converts an exception (typically from std::current_exception()) into Status
+// at C API / Node-API boundaries.
+[[nodiscard]] Status status_from_exception(std::exception_ptr exception) noexcept;
+
 }  // namespace qoralis::core
+
+namespace std {
+template <>
+struct is_error_code_enum<qoralis::core::ErrorCode> : true_type {};
+}  // namespace std

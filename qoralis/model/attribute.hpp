@@ -4,11 +4,12 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
+
+#include "qoralis/core/status.hpp"
+#include "qoralis/memory/buffer.hpp"
 
 namespace qoralis::model {
 
@@ -98,7 +99,7 @@ class AttributeSchema {
   [[nodiscard]] bool empty() const noexcept { return attributes_.empty(); }
 
   [[nodiscard]] const Attribute& operator[](std::size_t index) const { return attributes_[index]; }
-  [[nodiscard]] const Attribute& at(std::size_t index) const { return attributes_.at(index); }
+  [[nodiscard]] const Attribute& at(std::size_t index) const;
 
   [[nodiscard]] std::optional<std::size_t> find(AttributeSemantic semantic) const noexcept;
   [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const noexcept;
@@ -112,13 +113,21 @@ class AttributeSchema {
 class AttributeColumn {
  public:
   AttributeColumn() = default;
-  AttributeColumn(const Attribute& attribute, std::size_t point_count);
-  AttributeColumn(ScalarType type, std::uint8_t components, std::size_t point_count);
+  AttributeColumn(const Attribute& attribute, std::size_t point_count,
+                  memory::Allocator* allocator = nullptr);
+  AttributeColumn(ScalarType type, std::uint8_t components, std::size_t point_count,
+                  memory::Allocator* allocator = nullptr);
+
+  AttributeColumn(const AttributeColumn& other);
+  AttributeColumn& operator=(const AttributeColumn& other);
+  AttributeColumn(AttributeColumn&&) noexcept = default;
+  AttributeColumn& operator=(AttributeColumn&&) noexcept = default;
+  ~AttributeColumn() = default;
 
   [[nodiscard]] std::size_t size() const noexcept { return points_; }
   [[nodiscard]] std::uint8_t component_count() const noexcept { return components_; }
   [[nodiscard]] ScalarType type() const noexcept { return type_; }
-  [[nodiscard]] std::size_t byte_size() const noexcept;
+  [[nodiscard]] std::size_t byte_size() const noexcept { return buffer_.size(); }
 
   [[nodiscard]] std::span<const std::byte> component_bytes(std::size_t component) const;
   [[nodiscard]] std::span<std::byte> component_bytes(std::size_t component);
@@ -130,36 +139,32 @@ class AttributeColumn {
   [[nodiscard]] std::span<T> component(std::size_t component);
 
  private:
-  using Storage = std::variant<
-      std::vector<std::uint8_t>,
-      std::vector<std::uint16_t>,
-      std::vector<std::int16_t>,
-      std::vector<std::int32_t>,
-      std::vector<std::uint32_t>,
-      std::vector<std::uint64_t>,
-      std::vector<float>,
-      std::vector<double>>;
-
   ScalarType type_ = ScalarType::UInt8;
   std::uint8_t components_ = 1;
   std::size_t points_ = 0;
-  Storage storage_{std::vector<std::uint8_t>{}};
+  memory::Buffer buffer_;
 };
 
 template <typename T>
 std::span<const T> AttributeColumn::component(std::size_t component) const {
-  if (component >= components_) throw std::out_of_range("Attribute component outside range");
-  if (type_ != scalar_type_v<T>) throw std::invalid_argument("Attribute column type mismatch");
-  const auto& values = std::get<std::vector<T>>(storage_);
-  return {values.data() + component * points_, points_};
+  if (component >= components_)
+    throw core::Error(core::ErrorCode::OutOfRange, "Attribute component outside range");
+  if (type_ != scalar_type_v<T>)
+    throw core::Error(core::ErrorCode::InvalidArgument, "Attribute column type mismatch");
+  const auto bytes = buffer_.bytes();
+  const auto* data = reinterpret_cast<const T*>(bytes.data() + component * points_ * sizeof(T));
+  return {data, points_};
 }
 
 template <typename T>
 std::span<T> AttributeColumn::component(std::size_t component) {
-  if (component >= components_) throw std::out_of_range("Attribute component outside range");
-  if (type_ != scalar_type_v<T>) throw std::invalid_argument("Attribute column type mismatch");
-  auto& values = std::get<std::vector<T>>(storage_);
-  return {values.data() + component * points_, points_};
+  if (component >= components_)
+    throw core::Error(core::ErrorCode::OutOfRange, "Attribute component outside range");
+  if (type_ != scalar_type_v<T>)
+    throw core::Error(core::ErrorCode::InvalidArgument, "Attribute column type mismatch");
+  auto bytes = buffer_.bytes();
+  auto* data = reinterpret_cast<T*>(bytes.data() + component * points_ * sizeof(T));
+  return {data, points_};
 }
 
 }  // namespace qoralis::model

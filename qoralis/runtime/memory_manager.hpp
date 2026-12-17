@@ -3,8 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <mutex>
-#include <stdexcept>
 #include <string_view>
+
+#include "qoralis/core/status.hpp"
 
 namespace qoralis::runtime {
 
@@ -29,7 +30,7 @@ struct MemoryUsage {
   std::array<std::size_t, kMemoryCategoryCount> limit{};
 };
 
-class MemoryBudgetExceeded : public std::runtime_error {
+class MemoryBudgetExceeded : public core::Error {
  public:
   MemoryBudgetExceeded(MemoryCategory category, std::size_t requested, std::size_t limit, std::size_t used);
 

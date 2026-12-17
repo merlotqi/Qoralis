@@ -2,7 +2,8 @@
 
 #include <cstddef>
 #include <new>
-#include <stdexcept>
+
+#include "qoralis/core/status.hpp"
 
 namespace qoralis::memory {
 namespace {
@@ -12,8 +13,9 @@ bool valid_alignment(std::size_t alignment) noexcept {
 }  // namespace
 
 void* SystemAllocator::allocate(std::size_t bytes, std::size_t alignment) {
-  if (bytes == 0) throw std::invalid_argument("Allocation size must be greater than zero");
-  if (!valid_alignment(alignment)) throw std::invalid_argument("Alignment must be a power of two");
+  if (bytes == 0) throw core::Error(core::ErrorCode::InvalidArgument, "Allocation size must be greater than zero");
+  if (!valid_alignment(alignment))
+    throw core::Error(core::ErrorCode::InvalidArgument, "Alignment must be a power of two");
   if (alignment <= alignof(std::max_align_t)) return ::operator new(bytes);
   return ::operator new(bytes, std::align_val_t(alignment));
 }

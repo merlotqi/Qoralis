@@ -51,6 +51,9 @@ class Buffer {
   // Sets the visible size to zero while retaining allocated capacity.
   void clear() noexcept { size_ = 0; }
 
+  // Creates an owned copy of the visible bytes using the same allocator.
+  [[nodiscard]] Buffer clone() const;
+
   // Releases all allocated memory.
   void reset() noexcept;
 

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "qoralis/model/attribute.hpp"
@@ -29,6 +30,10 @@ class Dataset {
   [[nodiscard]] std::vector<model::PointId> displayIds(NodeId id) const;
 
   [[nodiscard]] model::PointBlock readBlock(std::uint64_t block) const;
+  // Projects only the requested attribute columns. IDs and positions are
+  // always decoded; attributes are returned in the requested order.
+  [[nodiscard]] BlockData readBlock(std::uint64_t block,
+                                    std::span<const std::size_t> attribute_indices) const;
   [[nodiscard]] model::AttributeColumn readColumn(std::uint64_t block, std::size_t attribute_index) const;
 
   [[nodiscard]] Location locate(model::PointId id) const;

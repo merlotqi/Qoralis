@@ -10,6 +10,7 @@
 
 #include "binary.hpp"
 #include "checksum.hpp"
+#include "qoralis/core/status.hpp"
 #include "qoralis/model/attribute.hpp"
 #include "qoralis/model/block.hpp"
 #include "qoralis/model/grid.hpp"
@@ -36,8 +37,21 @@ inline constexpr std::size_t kRowIdOffset = 0;
 inline constexpr std::size_t kRowPositionOffset = 8;
 inline constexpr std::size_t kRowAttributesOffset = 20;
 
-inline void require(bool condition, const char* message) {
-  if (!condition) throw std::runtime_error(message);
+inline void require(bool condition, const char* message,
+                    core::ErrorCode code = core::ErrorCode::InvalidArgument) {
+  if (!condition) throw core::Error(code, message);
+}
+
+inline void require_corrupt(bool condition, const char* message) {
+  require(condition, message, core::ErrorCode::CorruptedData);
+}
+
+inline void require_io(bool condition, const char* message) {
+  require(condition, message, core::ErrorCode::IoError);
+}
+
+inline void require_unsupported(bool condition, const char* message) {
+  require(condition, message, core::ErrorCode::Unsupported);
 }
 
 struct Header {
@@ -137,9 +151,11 @@ void validate_schema_limits(const model::AttributeSchema& schema);
 
 struct PreviewSource {
   std::size_t colorOffset = 0;
+  int colorAttribute = -1;
   bool hasColor = false;
   bool color16 = false;
   std::size_t classificationOffset = 0;
+  int classificationAttribute = -1;
   bool hasClassification = false;
   bool classification16 = false;
 };

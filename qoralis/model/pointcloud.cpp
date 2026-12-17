@@ -1,26 +1,28 @@
 #include "qoralis/model/pointcloud.hpp"
 
 #include <limits>
-#include <stdexcept>
 #include <utility>
+
+#include "qoralis/core/status.hpp"
 
 namespace qoralis::model {
 
 PointCloud::PointCloud(GridEncoding grid, AttributeSchema schema, std::vector<PointBlock> blocks)
     : grid_(grid), schema_(std::move(schema)), blocks_(std::move(blocks)) {
-  if (!grid_.valid()) throw std::invalid_argument("Invalid coordinate grid encoding");
+  if (!grid_.valid()) throw core::Error(core::ErrorCode::InvalidArgument, "Invalid coordinate grid encoding");
   for (const auto& block : blocks_) {
     if (block.attributes().size() != schema_.size())
-      throw std::invalid_argument("Block attribute count does not match schema");
+      throw core::Error(core::ErrorCode::InvalidArgument, "Block attribute count does not match schema");
     for (std::size_t i = 0; i < schema_.size(); ++i) {
       const auto& expected = schema_[i];
       const auto& column = block.attributes()[i];
       if (column.type() != expected.type || column.component_count() != expected.components)
-        throw std::invalid_argument("Block attribute does not match schema");
-      if (column.size() != block.size()) throw std::invalid_argument("Block attribute count mismatch");
+        throw core::Error(core::ErrorCode::InvalidArgument, "Block attribute does not match schema");
+      if (column.size() != block.size())
+        throw core::Error(core::ErrorCode::InvalidArgument, "Block attribute count mismatch");
     }
     if (point_count_ > std::numeric_limits<std::size_t>::max() - block.size())
-      throw std::overflow_error("Point cloud point count overflow");
+      throw core::Error(core::ErrorCode::OutOfRange, "Point cloud point count overflow");
     point_count_ += block.size();
   }
 }
@@ -45,7 +47,9 @@ std::optional<WorldBounds> PointCloud::bounds() const noexcept {
 }
 
 Position3d PointCloud::world_position(std::size_t block_index, std::size_t point_index) const {
-  const auto& block = blocks_.at(block_index);
+  if (block_index >= blocks_.size())
+    throw core::Error(core::ErrorCode::OutOfRange, "Block index outside point cloud");
+  const auto& block = blocks_[block_index];
   return grid_.decode(block.positions().point(point_index));
 }
 

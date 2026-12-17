@@ -5,6 +5,9 @@
 #include <qoralis/npcf/format.hpp>
 #include <qoralis/npcf/writer.hpp>
 
+#include <qoralis/core/status.hpp>
+
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -32,24 +36,19 @@ int failures = 0;
   } while (false)
 
 template <typename F>
-bool throws_exception(F&& function) {
+bool throws_code(F&& function, core::ErrorCode expected) {
   try {
     function();
-  } catch (const std::exception&) {
-    return true;
+  } catch (const core::Error& error) {
+    return error.code() == expected;
+  } catch (...) {
   }
   return false;
 }
 
 template <typename F>
 bool throws_out_of_range(F&& function) {
-  try {
-    function();
-  } catch (const std::out_of_range&) {
-    return true;
-  } catch (...) {
-  }
-  return false;
+  return throws_code(std::forward<F>(function), core::ErrorCode::OutOfRange);
 }
 
 void store_u16(std::byte* destination, std::uint16_t value) {
@@ -215,9 +214,17 @@ void test_roundtrip(const fs::path& directory) {
 
   const auto leaf = dataset.node(0);
   CHECK(leaf.leaf());
+  const auto displayBefore = dataset.bytesRead();
   const auto leafSamples = dataset.readDisplay(0);
+  const auto displayBytes = dataset.bytesRead() - displayBefore;
+  const auto idsBefore = dataset.bytesRead();
   const auto leafIds = dataset.displayIds(0);
+  const auto idsBytes = dataset.bytesRead() - idsBefore;
+  const auto blockBefore = dataset.bytesRead();
   const auto leafBlock = dataset.readBlock(0);
+  const auto blockBytes = dataset.bytesRead() - blockBefore;
+  CHECK(displayBytes < blockBytes);
+  CHECK(idsBytes < blockBytes);
   CHECK(leafSamples.size() == leafBlock.size());
   CHECK(leafIds == leafBlock.ids());
   for (std::size_t i = 0; i < leafSamples.size(); ++i) {
@@ -225,8 +232,26 @@ void test_roundtrip(const fs::path& directory) {
     const auto id = leafBlock.ids()[i];
     const auto expectedRed = static_cast<std::uint8_t>(((id * 257) & 0xffff) >> 8);
     CHECK(leafSamples[i].red == expectedRed);
-    CHECK(leafSamples[i].classification == static_cast<std::uint8_t>(id % 7));
+  CHECK(leafSamples[i].classification == static_cast<std::uint8_t>(id % 7));
   }
+
+  const std::array<std::size_t, 2> projection{0, 2};
+  const auto projected = dataset.readBlock(0, projection);
+  CHECK(projected.ids == leafBlock.ids());
+  CHECK(projected.positions.size() == leafBlock.size());
+  for (std::size_t i = 0; i < projected.positions.size(); ++i)
+    CHECK(projected.positions.point(i) == leafBlock.positions().point(i));
+  CHECK(projected.attributeIndices == std::vector<std::size_t>({0, 2}));
+  CHECK(projected.attributes.size() == 2);
+  for (std::size_t i = 0; i < leafBlock.size(); ++i) {
+    CHECK(projected.attributes[0].component<std::uint16_t>(0)[i] ==
+          leafBlock.attribute(0).component<std::uint16_t>(0)[i]);
+    CHECK(projected.attributes[1].component<std::uint8_t>(0)[i] ==
+          leafBlock.attribute(2).component<std::uint8_t>(0)[i]);
+  }
+  CHECK(projected.gridBounds == leafBlock.grid_bounds());
+  const std::array<std::size_t, 1> bad_projection{99};
+  CHECK(throws_out_of_range([&] { (void)dataset.readBlock(0, bad_projection); }));
 
   for (const auto id : {model::PointId{0}, model::PointId{1}, model::PointId{37}, model::PointId{9999},
                         model::PointId{10036}}) {
@@ -268,7 +293,7 @@ void test_roundtrip(const fs::path& directory) {
     stream.write(&byte, 1);
   }
   const auto corruptDataset = npcf::Dataset::open(corrupt);
-  CHECK(throws_exception([&] { corruptDataset.verify(); }));
+  CHECK(throws_code([&] { corruptDataset.verify(); }, core::ErrorCode::CorruptedData));
 
   {
     std::fstream stream(corrupt, std::ios::binary | std::ios::in | std::ios::out);
@@ -279,7 +304,25 @@ void test_roundtrip(const fs::path& directory) {
     stream.seekp(0);
     stream.write(&byte, 1);
   }
-  CHECK(throws_exception([&] { (void)npcf::Dataset::open(corrupt); }));
+  CHECK(throws_code([&] { (void)npcf::Dataset::open(corrupt); }, core::ErrorCode::CorruptedData));
+
+  const auto versioned = directory / "version.npcf";
+  fs::copy_file(file, versioned, fs::copy_options::overwrite_existing);
+  {
+    std::fstream stream(versioned, std::ios::binary | std::ios::in | std::ios::out);
+    char byte = 0;
+    stream.seekg(8);
+    stream.read(&byte, 1);
+    byte = static_cast<char>(byte ^ 0x01);
+    stream.seekp(8);
+    stream.write(&byte, 1);
+  }
+  CHECK(throws_code([&] { (void)npcf::Dataset::open(versioned); }, core::ErrorCode::VersionMismatch));
+
+  const auto truncated = directory / "truncated.npcf";
+  fs::copy_file(file, truncated, fs::copy_options::overwrite_existing);
+  fs::resize_file(truncated, 100);
+  CHECK(throws_code([&] { (void)npcf::Dataset::open(truncated); }, core::ErrorCode::CorruptedData));
 }
 
 void test_empty(const fs::path& directory) {

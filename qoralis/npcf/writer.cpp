@@ -45,15 +45,15 @@ struct Workspace {
   fs::path dir;
 
   Workspace(const fs::path& output, bool overwrite) : target(fs::absolute(output)) {
-    require(!output.filename().empty(), "Missing output name");
+    require(!output.filename().empty(), "Missing output name", core::ErrorCode::InvalidArgument);
     std::error_code error;
     const bool exists = fs::exists(target, error);
     require(!exists || (overwrite && fs::is_regular_file(target)),
-            "Output already exists (use overwrite to replace it)");
+            "Output already exists (use overwrite to replace it)", core::ErrorCode::InvalidState);
     dir = target;
     dir += ".tmp.";
     for (const auto byte : new_uuid()) dir += "0123456789abcdef"[std::to_integer<unsigned>(byte) & 15];
-    require(fs::create_directory(dir), "Cannot create NPCF workspace");
+    require(fs::create_directory(dir), "Cannot create NPCF workspace", core::ErrorCode::IoError);
   }
 
   ~Workspace() {
@@ -81,7 +81,7 @@ struct Workspace {
 class Output {
  public:
   explicit Output(const fs::path& path) : out_(path, std::ios::binary) {
-    require(out_.good(), "Cannot create NPCF output");
+    require(out_.good(), "Cannot create NPCF output", core::ErrorCode::IoError);
   }
 
   [[nodiscard]] std::uint64_t tell() const noexcept { return position_; }
@@ -89,14 +89,14 @@ class Output {
   void seek(std::uint64_t offset) {
     if (offset == position_) return;
     out_.seekp(static_cast<std::streamoff>(offset));
-    require(out_.good(), "Cannot seek NPCF output");
+    require(out_.good(), "Cannot seek NPCF output", core::ErrorCode::IoError);
     position_ = offset;
   }
 
   void write(const void* bytes, std::size_t length) {
     if (length == 0) return;
     out_.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(length));
-    require(out_.good(), "NPCF write failed (check available disk space)");
+    require(out_.good(), "NPCF write failed (check available disk space)", core::ErrorCode::IoError);
     position_ += length;
   }
 
@@ -104,7 +104,7 @@ class Output {
 
   void close() {
     out_.close();
-    require(out_.good(), "Cannot close NPCF output");
+    require(out_.good(), "Cannot close NPCF output", core::ErrorCode::IoError);
   }
 
  private:
@@ -141,7 +141,7 @@ class IndexBuilder {
     scratch_.seekp(static_cast<std::streamoff>(position));
     scratch_.write(reinterpret_cast<const char*>(bucket.pending.data()),
                    static_cast<std::streamsize>(bucket.pending.size() * sizeof(Pair)));
-    require(scratch_.good(), "Cannot write temporary ID index");
+    require(scratch_.good(), "Cannot write temporary ID index", core::ErrorCode::IoError);
     bucket.written += bucket.pending.size();
     bucket.pending.clear();
   }
@@ -154,11 +154,11 @@ class IndexBuilder {
     for (auto& bucket : buckets_) bucket.pending.reserve(static_cast<std::size_t>(batch_));
     scratch_.open(directory / "index",
                   std::ios::binary | std::ios::trunc | std::ios::in | std::ios::out);
-    require(scratch_.good(), "Cannot create temporary ID index");
+    require(scratch_.good(), "Cannot create temporary ID index", core::ErrorCode::IoError);
   }
 
   void add(model::PointId id, std::uint64_t row) {
-    require(id < count_, "Invalid ID in sorting run");
+    require(id < count_, "Invalid ID in sorting run", core::ErrorCode::InternalError);
     const std::uint64_t index = id / bucketSize;
     auto& bucket = buckets_[index];
     bucket.pending.push_back({static_cast<std::uint32_t>(id % bucketSize), static_cast<std::uint32_t>(row),
@@ -177,18 +177,19 @@ class IndexBuilder {
     std::vector<Pair> pairs(16384);
     for (std::uint64_t start = 0; start < count_; start += bucketSize) {
       const auto n = std::min<std::uint64_t>(bucketSize, count_ - start);
-      require(buckets_[start / bucketSize].written == n, "Incomplete ID index");
+      require(buckets_[start / bucketSize].written == n, "Incomplete ID index", core::ErrorCode::InternalError);
       scratch_.seekg(static_cast<std::streamoff>(start * sizeof(Pair)));
-      require(scratch_.good(), "Cannot seek temporary ID index");
+      require(scratch_.good(), "Cannot seek temporary ID index", core::ErrorCode::IoError);
       rows.assign(static_cast<std::size_t>(n), count_);
       for (std::uint64_t i = 0; i < n; i += pairs.size()) {
         const auto batch = std::min<std::uint64_t>(n - i, pairs.size());
         scratch_.read(reinterpret_cast<char*>(pairs.data()),
                       static_cast<std::streamsize>(batch * sizeof(Pair)));
-        require(scratch_.good(), "Cannot read temporary ID index");
+        require(scratch_.good(), "Cannot read temporary ID index", core::ErrorCode::IoError);
         for (std::size_t j = 0; j < batch; ++j) {
           const auto& pair = pairs[j];
-          require(pair.slot < n && rows[pair.slot] == count_, "Duplicate ID in sorting run");
+          require(pair.slot < n && rows[pair.slot] == count_, "Duplicate ID in sorting run",
+                  core::ErrorCode::InternalError);
           rows[pair.slot] = (static_cast<std::uint64_t>(pair.high) << 32) | pair.low;
         }
       }
@@ -267,7 +268,8 @@ class Encoder {
       ++row_;
       if (row_ == header_.pointCount || row_ % header_.blockPoints == 0) flush();
     });
-    require(row_ == header_.pointCount && leaf_ == header_.blockCount, "Incomplete merge");
+    require(row_ == header_.pointCount && leaf_ == header_.blockCount, "Incomplete merge",
+            core::ErrorCode::InternalError);
     header_.idIndexOffset = out_.tell();
     index_.finish(out_);
     header_.fileBytes = out_.tell();
@@ -379,7 +381,8 @@ class Encoder {
 
   void write_preview(NodeId id, PreviewState& preview, bool root) {
     const auto count = preview.node.displayCount;
-    require(preview.samples.size() == count && preview.ids.size() == count, "Incomplete preview cache");
+    require(preview.samples.size() == count && preview.ids.size() == count, "Incomplete preview cache",
+            core::ErrorCode::InternalError);
     std::vector<std::byte> sampleBytes(static_cast<std::size_t>(count) * kDisplaySampleBytes);
     for (std::size_t i = 0; i < count; ++i) store_sample(sampleBytes.data() + i * kDisplaySampleBytes,
                                                          preview.samples[i]);
@@ -420,7 +423,7 @@ class Encoder {
                               (2 * state.samples.size() + 1) * state.node.count / (2 * state.node.displayCount);
         if (position >= end) break;
         require(position >= leafNode.firstRow && position < leafNode.firstRow + leafNode.count,
-                "Preview position outside leaf");
+                "Preview position outside leaf", core::ErrorCode::InternalError);
         const auto* row = blockRows_.data() + (position - leafNode.firstRow) * rowStride_;
         model::Position3i pointPosition{};
         std::memcpy(pointPosition.data(), row + kRowPositionOffset, sizeof(pointPosition));
@@ -432,7 +435,8 @@ class Encoder {
         state.ids.push_back(pointId);
       }
       if (end == state.node.firstRow + state.node.count) {
-        require(state.samples.size() == state.node.displayCount, "Internal preview count mismatch");
+        require(state.samples.size() == state.node.displayCount, "Internal preview count mismatch",
+                core::ErrorCode::InternalError);
         const bool root = id == header_.nodeCount - 1;
         write_preview(id, state, root);
       }
@@ -441,7 +445,8 @@ class Encoder {
 
   void flush() {
     DiskNode node = shape_node(header_, tree_, leaf_);
-    require(blockRows_.size() == node.count * rowStride_, "Internal block size mismatch");
+    require(blockRows_.size() == node.count * rowStride_, "Internal block size mismatch",
+            core::ErrorCode::InternalError);
     for (std::size_t i = 0; i < node.count; ++i) {
       const auto* row = blockRows_.data() + i * rowStride_;
       model::Position3i position{};
@@ -531,9 +536,10 @@ Writer::~Writer() = default;
 
 model::PointId Writer::append(const model::Position3i& position, std::span<const std::byte> attributes) {
   auto& state = *impl_;
-  require(!state.sealed, "Writer is closed");
-  require(attributes.size() == state.attrBytes, "Attribute payload width mismatch");
-  require(state.header.pointCount < kMaxPoints, "Too many points");
+  require(!state.sealed, "Writer is closed", core::ErrorCode::InvalidState);
+  require(attributes.size() == state.attrBytes, "Attribute payload width mismatch",
+          core::ErrorCode::InvalidArgument);
+  require(state.header.pointCount < kMaxPoints, "Too many points", core::ErrorCode::OutOfRange);
   const model::PointId id = state.header.pointCount;
   std::memcpy(state.row.data() + kRowIdOffset, &id, sizeof(id));
   std::memcpy(state.row.data() + kRowPositionOffset, position.data(), sizeof(position));
@@ -563,7 +569,7 @@ model::PointId Writer::append(const model::Position3i& position, std::span<const
 
 Metadata Writer::finish() {
   auto& state = *impl_;
-  require(!state.sealed, "Writer is closed");
+  require(!state.sealed, "Writer is closed", core::ErrorCode::InvalidState);
   state.sealed = true;
   if (state.header.pointCount == 0) {
     state.header.lo = {};

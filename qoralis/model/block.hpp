@@ -32,7 +32,8 @@ class PointBlock {
 
 class PointBlockBuilder {
  public:
-  PointBlockBuilder(const AttributeSchema& schema, std::size_t point_count, PointId first_id = 0);
+  PointBlockBuilder(const AttributeSchema& schema, std::size_t point_count, PointId first_id = 0,
+                    memory::Allocator* allocator = nullptr);
 
   [[nodiscard]] std::vector<PointId>& ids() noexcept { return ids_; }
   [[nodiscard]] PositionColumn& positions() noexcept { return positions_; }

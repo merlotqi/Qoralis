@@ -4,7 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
+
+#include "qoralis/core/status.hpp"
 
 namespace qoralis::model {
 namespace {
@@ -14,7 +15,8 @@ constexpr double kMaxGrid = static_cast<double>(std::numeric_limits<std::int32_t
 Position3i choose_reference(const GridEncoding& grid, const Position3d& origin, const GridBounds* bounds) {
   Position3i reference{};
   for (std::size_t k = 0; k < 3; ++k) {
-    if (!std::isfinite(origin[k])) throw std::invalid_argument("World origin must be finite");
+    if (!std::isfinite(origin[k]))
+      throw core::Error(core::ErrorCode::InvalidArgument, "World origin must be finite");
     const double grid_origin = (origin[k] - grid.offset[k]) / grid.scale[k];
     const double clamped = std::clamp(grid_origin, kMinGrid, kMaxGrid);
     auto coordinate = static_cast<std::int32_t>(std::llround(clamped));
@@ -26,7 +28,7 @@ Position3i choose_reference(const GridEncoding& grid, const Position3d& origin, 
 }  // namespace
 
 LocalFrame::LocalFrame(const GridEncoding& grid, const Position3d& world_origin) {
-  if (!grid.valid()) throw std::invalid_argument("Invalid coordinate grid encoding");
+  if (!grid.valid()) throw core::Error(core::ErrorCode::InvalidArgument, "Invalid coordinate grid encoding");
   const auto reference = choose_reference(grid, world_origin, nullptr);
   const auto decoded = grid.decode(reference);
   uniforms_.reference = reference;
@@ -37,10 +39,10 @@ LocalFrame::LocalFrame(const GridEncoding& grid, const Position3d& world_origin)
 }
 
 LocalFrame::LocalFrame(const GridEncoding& grid, const Position3d& world_origin, const GridBounds& block_bounds) {
-  if (!grid.valid()) throw std::invalid_argument("Invalid coordinate grid encoding");
+  if (!grid.valid()) throw core::Error(core::ErrorCode::InvalidArgument, "Invalid coordinate grid encoding");
   for (std::size_t k = 0; k < 3; ++k) {
     if (block_bounds.min[k] > block_bounds.max[k])
-      throw std::invalid_argument("Invalid block bounds");
+      throw core::Error(core::ErrorCode::InvalidArgument, "Invalid block bounds");
   }
   const auto reference = choose_reference(grid, world_origin, &block_bounds);
   const auto decoded = grid.decode(reference);

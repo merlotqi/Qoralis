@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
+#include <exception>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -61,11 +63,20 @@ class BlockCache {
     memory::ref_ptr<ResidentBlock> block;
   };
 
+  struct LoadingState {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool done = false;
+    memory::ref_ptr<ResidentBlock> block;
+    std::exception_ptr error;
+  };
+
   mutable std::mutex mutex_;
   npcf::Dataset dataset_;
   std::shared_ptr<MemoryManager> memory_;
   std::list<Entry> lru_;
   std::unordered_map<std::uint64_t, std::list<Entry>::iterator> entries_;
+  std::unordered_map<std::uint64_t, std::shared_ptr<LoadingState>> loading_;
   std::uint64_t resident_bytes_ = 0;
   BlockCacheStats stats_;
 };

@@ -6,6 +6,9 @@
 #include <qoralis/runtime/memory_manager.hpp>
 #include <qoralis/runtime/resident_block.hpp>
 
+#include <qoralis/core/status.hpp>
+
+#include <atomic>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +19,9 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace qoralis;
@@ -43,14 +49,19 @@ bool throws_budget(F&& function) {
 }
 
 template <typename F>
-bool throws_invalid(F&& function) {
+bool throws_code(F&& function, core::ErrorCode expected) {
   try {
     function();
-  } catch (const std::invalid_argument&) {
-    return true;
+  } catch (const core::Error& error) {
+    return error.code() == expected;
   } catch (...) {
   }
   return false;
+}
+
+template <typename F>
+bool throws_invalid(F&& function) {
+  return throws_code(std::forward<F>(function), core::ErrorCode::InvalidArgument);
 }
 
 constexpr std::size_t category_index(runtime::MemoryCategory category) {
@@ -77,7 +88,7 @@ fs::path make_test_file(const fs::path& directory) {
                                      static_cast<std::int32_t>(i)};
     std::array<std::byte, 4> attributes{};
     const auto value = static_cast<std::uint32_t>(i);
-    for (int byte = 0; byte < 4; ++byte)
+    for (std::size_t byte = 0; byte < 4; ++byte)
       attributes[byte] = static_cast<std::byte>((value >> (8 * byte)) & 0xff);
     const auto id = writer.append(position, attributes);
     (void)id;
@@ -241,7 +252,7 @@ void test_resident_block_lifetime(const fs::path& directory) {
   auto manager = std::make_shared<runtime::MemoryManager>();
   manager->set_limit(runtime::MemoryCategory::DecodedBlocks, 1024 * 1024);
   {
-    auto block = memory::make_ref<runtime::ResidentBlock>(manager, 7, dataset.readBlock(0));
+    auto block = memory::make_ref<runtime::ResidentBlock>(manager, std::uint64_t{7}, dataset.readBlock(0));
     CHECK(block->block_id() == 7);
     CHECK(block->block().size() == 64);
     CHECK(block.use_count() == 1);
@@ -256,6 +267,38 @@ void test_resident_block_lifetime(const fs::path& directory) {
   CHECK(manager->used(runtime::MemoryCategory::DecodedBlocks) == 0);
 }
 
+void test_block_cache_concurrency(const fs::path& directory) {
+  const auto file = make_test_file(directory);
+  const auto dataset = npcf::Dataset::open(file);
+  const auto block_bytes = runtime::decoded_block_bytes(dataset.readBlock(0));
+  auto manager = std::make_shared<runtime::MemoryManager>();
+  manager->set_limit(runtime::MemoryCategory::DecodedBlocks, block_bytes * 2);
+  runtime::BlockCache cache(dataset, manager);
+
+  constexpr int thread_count = 8;
+  std::array<const runtime::ResidentBlock*, thread_count> pointers{};
+  std::vector<std::thread> threads;
+  threads.reserve(thread_count);
+  for (int i = 0; i < thread_count; ++i) {
+    threads.emplace_back([&cache, &pointers, i] {
+      auto block = cache.get(0);
+      pointers[static_cast<std::size_t>(i)] = block.get();
+      std::this_thread::yield();
+    });
+  }
+  for (auto& thread : threads) thread.join();
+
+  const auto* expected = pointers[0];
+  CHECK(expected != nullptr);
+  for (const auto* pointer : pointers) CHECK(pointer == expected);
+  const auto stats = cache.stats();
+  CHECK(stats.loads == 1);
+  CHECK(stats.residentBlocks == 1);
+  CHECK(stats.hits + stats.misses == static_cast<std::uint64_t>(thread_count));
+  CHECK(manager->used(runtime::MemoryCategory::DecodedBlocks) == block_bytes);
+  CHECK(cache.contains(0));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -265,6 +308,7 @@ int main(int argc, char** argv) {
     test_memory_manager();
     test_block_cache(directory);
     test_resident_block_lifetime(directory);
+    test_block_cache_concurrency(directory);
   } catch (const std::exception& error) {
     std::cerr << "unexpected exception: " << error.what() << '\n';
     return 1;

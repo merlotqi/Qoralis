@@ -3,7 +3,11 @@ project(Qoralis VERSION 0.2.0 LANGUAGES CXX C)
 
 include(CTest)
 
-find_package(Eigen3 REQUIRED)
+if(MSVC)
+  add_compile_options(/utf-8 /permissive- /W4)
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion)
+endif()
 
 add_subdirectory(qoralis)
 

@@ -47,7 +47,7 @@ struct Run {
 class RunOutput {
  public:
   RunOutput(const Run& run, std::size_t stride) : out_(run.file, std::ios::binary), stride_(stride), buffer_(kBufferBytes) {
-    require(out_.good(), "Cannot create sorting run");
+    require_io(out_.good(), "Cannot create sorting run");
   }
 
   void write(const std::byte* row) {
@@ -59,13 +59,13 @@ class RunOutput {
   void finish() {
     flush();
     out_.close();
-    require(out_.good(), "Cannot finish sorting run");
+    require_io(out_.good(), "Cannot finish sorting run");
   }
 
  private:
   void flush() {
     out_.write(reinterpret_cast<const char*>(buffer_.data()), static_cast<std::streamsize>(used_));
-    require(out_.good(), "Cannot write sorting run (check available disk space)");
+    require_io(out_.good(), "Cannot write sorting run (check available disk space)");
     used_ = 0;
   }
 
@@ -79,7 +79,7 @@ class RunInput {
  public:
   RunInput(const Run& run, std::size_t stride)
       : in_(run.file, std::ios::binary), stride_(stride), buffer_(kBufferBytes), remaining_(run.count) {
-    require(in_.good(), "Cannot open sorting run");
+    require_io(in_.good(), "Cannot open sorting run");
   }
 
   const std::byte* next() {
@@ -88,7 +88,7 @@ class RunInput {
       pos_ = 0;
       used_ = static_cast<std::size_t>(std::min<std::uint64_t>(remaining_, buffer_.size() / stride_)) * stride_;
       in_.read(reinterpret_cast<char*>(buffer_.data()), static_cast<std::streamsize>(used_));
-      require(in_.good(), "Short read in sorting run");
+      require_io(in_.good(), "Short read in sorting run");
     }
     --remaining_;
     pos_ += stride_;

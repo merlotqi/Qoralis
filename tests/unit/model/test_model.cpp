@@ -4,6 +4,9 @@
 #include <qoralis/model/local_frame.hpp>
 #include <qoralis/model/pointcloud.hpp>
 
+#include <qoralis/core/status.hpp>
+#include <qoralis/memory/allocator.hpp>
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +17,7 @@
 #include <vector>
 
 namespace {
+using namespace qoralis;
 using namespace qoralis::model;
 
 int failures = 0;
@@ -29,25 +33,24 @@ int failures = 0;
 bool near(double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; }
 
 template <typename F>
-bool throws_invalid(F&& function) {
+bool throws_code(F&& function, core::ErrorCode expected) {
   try {
     function();
-  } catch (const std::invalid_argument&) {
-    return true;
+  } catch (const core::Error& error) {
+    return error.code() == expected;
   } catch (...) {
   }
   return false;
 }
 
 template <typename F>
+bool throws_invalid(F&& function) {
+  return throws_code(std::forward<F>(function), core::ErrorCode::InvalidArgument);
+}
+
+template <typename F>
 bool throws_out_of_range(F&& function) {
-  try {
-    function();
-  } catch (const std::out_of_range&) {
-    return true;
-  } catch (...) {
-  }
-  return false;
+  return throws_code(std::forward<F>(function), core::ErrorCode::OutOfRange);
 }
 
 AttributeSchema make_schema() {
@@ -245,6 +248,47 @@ void test_local_frame() {
   CHECK(throws_invalid([&] { LocalFrame bad(grid, origin, bad_bounds); }));
 }
 
+class CountingAllocator final : public memory::Allocator {
+ public:
+  void* allocate(std::size_t bytes, std::size_t alignment) override {
+    void* memory = system_.allocate(bytes, alignment);
+    ++allocations;
+    outstanding_bytes += bytes;
+    return memory;
+  }
+
+  void deallocate(void* memory, std::size_t bytes, std::size_t alignment) noexcept override {
+    if (memory) {
+      ++deallocations;
+      outstanding_bytes -= bytes;
+    }
+    system_.deallocate(memory, bytes, alignment);
+  }
+
+  std::size_t allocations = 0;
+  std::size_t deallocations = 0;
+  std::size_t outstanding_bytes = 0;
+
+ private:
+  memory::SystemAllocator system_;
+};
+
+void test_allocator_injection() {
+  CountingAllocator allocator;
+  {
+    PointBlockBuilder builder(make_schema(), 2, 0, &allocator);
+    builder.set_position(0, {0, 0, 0});
+    builder.set_position(1, {1, 2, 3});
+    auto block = builder.build();
+    CHECK(block.size() == 2);
+    CHECK(block.attribute(0).size() == 2);
+    CHECK(allocator.allocations > 0);
+    CHECK(allocator.outstanding_bytes > 0);
+  }
+  CHECK(allocator.deallocations == allocator.allocations);
+  CHECK(allocator.outstanding_bytes == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -253,6 +297,7 @@ int main() {
     test_schema_and_columns();
     test_block_and_cloud();
     test_local_frame();
+    test_allocator_injection();
   } catch (const std::exception& error) {
     std::cerr << "unexpected exception: " << error.what() << '\n';
     return 1;

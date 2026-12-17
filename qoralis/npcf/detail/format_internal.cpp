@@ -37,27 +37,31 @@ void validate_grid(const model::GridEncoding& grid) {
 
 void validate_schema_limits(const model::AttributeSchema& schema) {
   require(schema.size() <= 65535 - kColumnAttributeBase, "Too many attributes in schema");
-  require(attribute_payload_bytes(schema) <= kMaxBlockBytes, "Schema row size exceeds limit");
+  require(attribute_payload_bytes(schema) <= kMaxBlockBytes, "Schema row size exceeds limit",
+          core::ErrorCode::Unsupported);
 }
 
 void validate_schema_for_npcf(const model::AttributeSchema& schema) {
   validate_schema_limits(schema);
   const auto bytes = serialize_schema(schema);
-  require(bytes.size() <= kMaxSchemaBytes, "Serialized schema exceeds limit");
+  require(bytes.size() <= kMaxSchemaBytes, "Serialized schema exceeds limit", core::ErrorCode::Unsupported);
 }
 
 void validate_block_points(std::uint32_t blockPoints, const model::AttributeSchema& schema) {
   validate_schema_limits(schema);
-  require(blockPoints != 0 && blockPoints <= kMaxBlockPoints, "Invalid block point capacity");
+  require(blockPoints != 0 && blockPoints <= kMaxBlockPoints, "Invalid block point capacity",
+          core::ErrorCode::OutOfRange);
   const std::uint64_t rowBytes = kRowAttributesOffset + attribute_payload_bytes(schema);
-  require(static_cast<std::uint64_t>(blockPoints) * rowBytes <= kMaxBlockBytes, "Invalid block size");
+  require(static_cast<std::uint64_t>(blockPoints) * rowBytes <= kMaxBlockBytes, "Invalid block size",
+          core::ErrorCode::OutOfRange);
 }
 
 std::size_t attribute_payload_bytes(const model::AttributeSchema& schema) {
   std::size_t total = 0;
   for (const auto& attribute : schema.attributes()) {
     const std::size_t width = scalar_size(attribute.type) * attribute.components;
-    if (total > std::numeric_limits<std::size_t>::max() - width) throw std::overflow_error("Attribute row overflow");
+    if (total > std::numeric_limits<std::size_t>::max() - width)
+      throw core::Error(core::ErrorCode::OutOfRange, "Attribute row overflow");
     total += width;
   }
   return total;
@@ -75,35 +79,44 @@ std::vector<std::byte> serialize_schema(const model::AttributeSchema& schema) {
     append_u8(bytes, 0);
     append_u8(bytes, 0);
     append_u8(bytes, 0);
-    require(attribute.name.size() <= std::numeric_limits<std::uint32_t>::max(), "Attribute name too long");
+    require(attribute.name.size() <= std::numeric_limits<std::uint32_t>::max(), "Attribute name too long",
+            core::ErrorCode::OutOfRange);
     append_u32(bytes, static_cast<std::uint32_t>(attribute.name.size()));
     append_bytes(bytes, attribute.name.data(), attribute.name.size());
   }
-  require(bytes.size() <= kMaxSchemaBytes, "Serialized schema exceeds limit");
+  require(bytes.size() <= kMaxSchemaBytes, "Serialized schema exceeds limit", core::ErrorCode::Unsupported);
   return bytes;
 }
 
 model::AttributeSchema parse_schema(std::span<const std::byte> bytes) {
-  require(bytes.size() >= 8, "Truncated schema section");
+  require_corrupt(bytes.size() >= 8, "Truncated schema section");
   const std::uint32_t count = get_u32(bytes.data());
-  require(count <= 65535 - kColumnAttributeBase, "Invalid attribute count");
+  require_corrupt(count <= 65535 - kColumnAttributeBase, "Invalid attribute count");
+  require_corrupt(get_u32(bytes.data() + 4) == 0, "Invalid schema reserved field");
   std::size_t offset = 8;
   std::vector<model::Attribute> attributes;
   attributes.reserve(count);
   for (std::uint32_t i = 0; i < count; ++i) {
-    require(offset + 12 <= bytes.size(), "Truncated attribute record");
+    require_corrupt(offset + 12 <= bytes.size(), "Truncated attribute record");
     const auto type = static_cast<model::ScalarType>(get_u16(bytes.data() + offset));
     const auto semantic = static_cast<model::AttributeSemantic>(get_u16(bytes.data() + offset + 2));
     const std::uint8_t components = get_u8(bytes.data() + offset + 4);
+    require_corrupt(get_u8(bytes.data() + offset + 5) == 0 && get_u8(bytes.data() + offset + 6) == 0 &&
+                        get_u8(bytes.data() + offset + 7) == 0,
+                    "Invalid attribute reserved field");
     const std::uint32_t nameLength = get_u32(bytes.data() + offset + 8);
     offset += 12;
-    require(nameLength <= bytes.size() - offset, "Truncated attribute name");
+    require_corrupt(nameLength <= bytes.size() - offset, "Truncated attribute name");
     std::string name(reinterpret_cast<const char*>(bytes.data() + offset), nameLength);
     offset += nameLength;
     attributes.push_back({std::move(name), semantic, type, components});
   }
-  require(offset == bytes.size(), "Trailing bytes in schema section");
-  return model::AttributeSchema(std::move(attributes));
+  require_corrupt(offset == bytes.size(), "Trailing bytes in schema section");
+  try {
+    return model::AttributeSchema(std::move(attributes));
+  } catch (const core::Error& error) {
+    throw core::Error(core::ErrorCode::CorruptedData, error.detail());
+  }
 }
 
 std::array<std::byte, kHeaderBytes> serialize_header(const Header& header) {
@@ -139,11 +152,13 @@ std::array<std::byte, kHeaderBytes> serialize_header(const Header& header) {
 }
 
 Header parse_header(std::span<const std::byte, kHeaderBytes> bytes) {
-  require(std::memcmp(bytes.data(), kMagic.data(), kMagic.size()) == 0, "File is not NPCF");
+  require_corrupt(std::memcmp(bytes.data(), kMagic.data(), kMagic.size()) == 0, "File is not NPCF");
   require(get_u16(bytes.data() + 8) == kFormatMajor && get_u16(bytes.data() + 10) == kFormatMinor,
-          "Unsupported NPCF version");
-  require(get_u32(bytes.data() + 12) == kHeaderBytes, "Invalid NPCF header size");
-  require(get_u32(bytes.data() + 252) == checksum(bytes.data(), 252), "NPCF header checksum mismatch");
+          "Unsupported NPCF version", core::ErrorCode::VersionMismatch);
+  require_corrupt(get_u32(bytes.data() + 12) == kHeaderBytes, "Invalid NPCF header size");
+  require_corrupt(get_u32(bytes.data() + 252) == checksum(bytes.data(), 252), "NPCF header checksum mismatch");
+  for (std::size_t i = 217; i < 252; ++i)
+    require_corrupt(get_u8(bytes.data() + i) == 0, "Invalid header reserved field");
   Header header;
   std::memcpy(header.uuid.data(), bytes.data() + 16, header.uuid.size());
   header.fileBytes = get_u64(bytes.data() + 32);
@@ -188,7 +203,9 @@ std::array<std::byte, kNodeBytes> serialize_node(const DiskNode& node) {
 }
 
 DiskNode parse_node(std::span<const std::byte, kNodeBytes> bytes) {
-  require(get_u32(bytes.data() + 76) == checksum(bytes.data(), 76), "NPCF node checksum mismatch");
+  require_corrupt(get_u32(bytes.data() + 76) == checksum(bytes.data(), 76), "NPCF node checksum mismatch");
+  for (std::size_t i = 70; i < 76; ++i)
+    require_corrupt(get_u8(bytes.data() + i) == 0, "Invalid node reserved field");
   DiskNode node;
   node.firstRow = get_u64(bytes.data() + 0);
   node.count = get_u64(bytes.data() + 8);
@@ -216,7 +233,7 @@ std::array<std::byte, kColumnDescriptorBytes> serialize_column(const DiskColumn&
 }
 
 DiskColumn parse_column(std::span<const std::byte, kColumnDescriptorBytes> bytes) {
-  require(get_u8(bytes.data() + 23) == 0, "Invalid column descriptor reserved field");
+  require_corrupt(get_u8(bytes.data() + 23) == 0, "Invalid column descriptor reserved field");
   DiskColumn column;
   column.offset = get_u64(bytes.data() + 0);
   column.stored = get_u32(bytes.data() + 8);
@@ -228,7 +245,7 @@ DiskColumn parse_column(std::span<const std::byte, kColumnDescriptorBytes> bytes
 }
 
 Tree build_tree(std::uint64_t pointCount, std::uint32_t blockPoints) {
-  require(pointCount <= kMaxPoints, "Too many points");
+  require(pointCount <= kMaxPoints, "Too many points", core::ErrorCode::OutOfRange);
   if (pointCount == 0) return {};
   Tree tree{{0, ceil_div(pointCount, blockPoints), blockPoints}};
   do {
@@ -240,7 +257,7 @@ Tree build_tree(std::uint64_t pointCount, std::uint32_t blockPoints) {
 }
 
 DiskNode shape_node(const Header& header, const Tree& tree, NodeId id) {
-  require(id < header.nodeCount, "Invalid NPCF node ID");
+  require(id < header.nodeCount, "Invalid NPCF node ID", core::ErrorCode::OutOfRange);
   std::size_t level = 0;
   while (level + 1 < tree.size() && id >= tree[level + 1].first) ++level;
   const auto index = id - tree[level].first;
@@ -285,6 +302,7 @@ PreviewSource preview_source(const model::AttributeSchema& schema) {
         (attribute.type == model::ScalarType::UInt8 || attribute.type == model::ScalarType::UInt16)) {
       source.hasColor = true;
       source.color16 = attribute.type == model::ScalarType::UInt16;
+      source.colorAttribute = static_cast<int>(*color);
       std::size_t offset = 0;
       for (std::size_t i = 0; i < *color; ++i)
         offset += scalar_size(schema[i].type) * schema[i].components;
@@ -296,6 +314,7 @@ PreviewSource preview_source(const model::AttributeSchema& schema) {
     if (attribute.type == model::ScalarType::UInt8 || attribute.type == model::ScalarType::UInt16) {
       source.hasClassification = true;
       source.classification16 = attribute.type == model::ScalarType::UInt16;
+      source.classificationAttribute = static_cast<int>(*classification);
       std::size_t offset = 0;
       for (std::size_t i = 0; i < *classification; ++i)
         offset += scalar_size(schema[i].type) * schema[i].components;
@@ -336,33 +355,11 @@ DisplaySample sample_from_attributes(const PreviewSource& source, const std::byt
 
 DisplaySample sample_from_block(const model::AttributeSchema& schema, const PreviewSource& source,
                                 const model::PointBlock& block, std::size_t row, std::uint8_t colorShift) {
+  (void)schema;
   DisplaySample sample;
   sample.position = block.positions().point(row);
-  if (source.hasColor && source.colorOffset != 0) {
-    // Locate the color attribute through its byte offset in the row layout.
-    std::size_t offset = 0;
-    for (std::size_t i = 0; i < schema.size(); ++i) {
-      if (offset == source.colorOffset) {
-        const auto& column = block.attribute(i);
-        if (source.color16) {
-          const auto r = column.component<std::uint16_t>(0)[row];
-          const auto g = column.component<std::uint16_t>(1)[row];
-          const auto b = column.component<std::uint16_t>(2)[row];
-          const bool high = colorShift == 8;
-          sample.red = static_cast<std::uint8_t>(high ? (r >> 8) : (r & 0xff));
-          sample.green = static_cast<std::uint8_t>(high ? (g >> 8) : (g & 0xff));
-          sample.blue = static_cast<std::uint8_t>(high ? (b >> 8) : (b & 0xff));
-        } else {
-          sample.red = column.component<std::uint8_t>(0)[row];
-          sample.green = column.component<std::uint8_t>(1)[row];
-          sample.blue = column.component<std::uint8_t>(2)[row];
-        }
-        break;
-      }
-      offset += scalar_size(schema[i].type) * schema[i].components;
-    }
-  } else if (source.hasColor && source.colorOffset == 0) {
-    const auto& column = block.attribute(0);
+  if (source.hasColor) {
+    const auto& column = block.attribute(static_cast<std::size_t>(source.colorAttribute));
     if (source.color16) {
       const auto r = column.component<std::uint16_t>(0)[row];
       const auto g = column.component<std::uint16_t>(1)[row];
@@ -378,18 +375,11 @@ DisplaySample sample_from_block(const model::AttributeSchema& schema, const Prev
     }
   }
   if (source.hasClassification) {
-    std::size_t offset = 0;
-    for (std::size_t i = 0; i < schema.size(); ++i) {
-      if (offset == source.classificationOffset) {
-        const auto& column = block.attribute(i);
-        if (source.classification16) {
-          sample.classification = static_cast<std::uint8_t>(column.component<std::uint16_t>(0)[row] & 0xff);
-        } else {
-          sample.classification = column.component<std::uint8_t>(0)[row];
-        }
-        break;
-      }
-      offset += scalar_size(schema[i].type) * schema[i].components;
+    const auto& column = block.attribute(static_cast<std::size_t>(source.classificationAttribute));
+    if (source.classification16) {
+      sample.classification = static_cast<std::uint8_t>(column.component<std::uint16_t>(0)[row] & 0xff);
+    } else {
+      sample.classification = column.component<std::uint8_t>(0)[row];
     }
   }
   return sample;

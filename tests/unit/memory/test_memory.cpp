@@ -3,6 +3,8 @@
 #include <qoralis/memory/buffer_view.hpp>
 #include <qoralis/memory/ref_ptr.hpp>
 
+#include <qoralis/core/status.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +15,7 @@
 #include <vector>
 
 namespace {
+using namespace qoralis;
 using namespace qoralis::memory;
 
 int failures = 0;
@@ -26,11 +29,11 @@ int failures = 0;
   } while (false)
 
 template <typename F>
-bool throws_invalid(F&& function) {
+bool throws_code(F&& function, core::ErrorCode expected) {
   try {
     function();
-  } catch (const std::invalid_argument&) {
-    return true;
+  } catch (const core::Error& error) {
+    return error.code() == expected;
   } catch (...) {
   }
   return false;
@@ -52,6 +55,21 @@ struct AtomicTracked : RefCounted {
 
  private:
   std::atomic<int>& destroyed_;
+};
+
+struct CustomDestroyed : RefCounted {
+  CustomDestroyed(int* destroyed, int* destroy_calls) : destroyed_(destroyed), destroy_calls_(destroy_calls) {}
+  ~CustomDestroyed() override { ++*destroyed_; }
+
+ protected:
+  void destroy() noexcept override {
+    ++*destroy_calls_;
+    delete this;
+  }
+
+ private:
+  int* destroyed_;
+  int* destroy_calls_;
 };
 
 void test_ref_ptr() {
@@ -123,6 +141,16 @@ void test_ref_ptr() {
     CHECK(empty == b);
   }
   CHECK(destroyed == 1);
+
+  int destroy_calls = 0;
+  destroyed = 0;
+  {
+    auto custom = make_ref<CustomDestroyed>(&destroyed, &destroy_calls);
+    CHECK(custom.use_count() == 1);
+    custom.reset();
+    CHECK(destroyed == 1);
+    CHECK(destroy_calls == 1);
+  }
 }
 
 void test_ref_ptr_threading() {
@@ -182,9 +210,9 @@ void test_allocator() {
   allocator.deallocate(memory, 128, 64);
   allocator.deallocate(nullptr, 16, 8);
 
-  CHECK(throws_invalid([&] { (void)allocator.allocate(16, 0); }));
-  CHECK(throws_invalid([&] { (void)allocator.allocate(16, 3); }));
-  CHECK(throws_invalid([&] { (void)allocator.allocate(0, 8); }));
+  CHECK(throws_code([&] { (void)allocator.allocate(16, 0); }, core::ErrorCode::InvalidArgument));
+  CHECK(throws_code([&] { (void)allocator.allocate(16, 3); }, core::ErrorCode::InvalidArgument));
+  CHECK(throws_code([&] { (void)allocator.allocate(0, 8); }, core::ErrorCode::InvalidArgument));
 
   auto& default_alloc = default_allocator();
   void* default_memory = default_alloc.allocate(32, 16);
@@ -199,9 +227,9 @@ void test_buffer() {
   CHECK(empty.capacity() == 0);
   CHECK(empty.view().empty());
 
-  CHECK(throws_invalid([] {
+  CHECK(throws_code([] {
     Buffer invalid(8, 3);
-  }));
+  }, core::ErrorCode::InvalidArgument));
 
   TrackingAllocator allocator;
   {
@@ -211,6 +239,19 @@ void test_buffer() {
     CHECK(no_storage.alignment() == 64);
   }
   CHECK(allocator.stats().allocations == 0);
+
+  {
+    Buffer original(4, 16, &allocator);
+    original.bytes()[0] = std::byte{0x42};
+    Buffer copy = original.clone();
+    CHECK(copy.size() == 4);
+    CHECK(copy.alignment() == 16);
+    CHECK(copy.data() != original.data());
+    CHECK(copy.bytes()[0] == std::byte{0x42});
+    copy.bytes()[1] = std::byte{0x7};
+    CHECK(original.bytes()[1] == std::byte{0});
+  }
+  CHECK(allocator.stats().outstanding_bytes == 0);
 
   {
     Buffer buffer(16, 64, &allocator);

@@ -3,6 +3,8 @@
 #include <limits>
 #include <string>
 
+#include "qoralis/core/status.hpp"
+
 namespace qoralis::runtime {
 namespace {
 constexpr std::size_t index_of(MemoryCategory category) noexcept {
@@ -40,9 +42,10 @@ std::string_view memory_category_name(MemoryCategory category) noexcept {
 
 MemoryBudgetExceeded::MemoryBudgetExceeded(MemoryCategory category, std::size_t requested, std::size_t limit,
                                            std::size_t used)
-    : std::runtime_error("Memory budget exceeded for " + std::string(memory_category_name(category)) +
-                         ": requested " + std::to_string(requested) + " bytes, used " + std::to_string(used) +
-                         ", limit " + std::to_string(limit)),
+    : core::Error(core::ErrorCode::OutOfMemory,
+                  "Memory budget exceeded for " + std::string(memory_category_name(category)) +
+                      ": requested " + std::to_string(requested) + " bytes, used " + std::to_string(used) +
+                      ", limit " + std::to_string(limit)),
       category_(category),
       requested_(requested),
       limit_(limit),
@@ -58,7 +61,8 @@ void MemoryManager::set_limit(MemoryCategory category, Size bytes) {
   const std::lock_guard lock(mutex_);
   const auto index = index_of(category);
   if (bytes < used_[index])
-    throw std::invalid_argument("Memory limit cannot be lower than currently used bytes");
+    throw core::Error(core::ErrorCode::InvalidArgument,
+                      "Memory limit cannot be lower than currently used bytes");
   limits_[index] = bytes;
 }
 

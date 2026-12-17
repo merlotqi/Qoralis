@@ -17,6 +17,11 @@ class PointCloud {
  public:
   PointCloud(GridEncoding grid, AttributeSchema schema, std::vector<PointBlock> blocks = {});
 
+  PointCloud(const PointCloud&) = delete;
+  PointCloud& operator=(const PointCloud&) = delete;
+  PointCloud(PointCloud&&) noexcept = default;
+  PointCloud& operator=(PointCloud&&) noexcept = default;
+
   [[nodiscard]] const GridEncoding& grid() const noexcept { return grid_; }
   [[nodiscard]] const AttributeSchema& schema() const noexcept { return schema_; }
   [[nodiscard]] const std::vector<PointBlock>& blocks() const noexcept { return blocks_; }

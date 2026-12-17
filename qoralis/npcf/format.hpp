@@ -7,6 +7,7 @@
 
 #include "qoralis/model/attribute.hpp"
 #include "qoralis/model/grid.hpp"
+#include "qoralis/model/position.hpp"
 #include "qoralis/model/types.hpp"
 
 namespace qoralis::npcf {
@@ -72,6 +73,15 @@ struct PointRecord {
   // Attribute values in the compact row layout used by Writer::append:
   // attributes in schema order, components contiguous, little-endian scalars.
   std::vector<std::byte> attributes;
+};
+
+// Decoded leaf block with optional attribute projection.
+struct BlockData {
+  std::vector<model::PointId> ids;
+  model::PositionColumn positions;
+  std::vector<std::size_t> attributeIndices;
+  std::vector<model::AttributeColumn> attributes;
+  model::GridBounds gridBounds;
 };
 
 // Size of one point's attribute payload in the compact row layout.

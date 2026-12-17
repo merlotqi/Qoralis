@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <stdexcept>
 #include <utility>
+
+#include "qoralis/core/status.hpp"
 
 namespace qoralis::memory {
 namespace {
 void validate_alignment(std::size_t alignment) {
   if (alignment == 0 || (alignment & (alignment - 1)) != 0)
-    throw std::invalid_argument("Buffer alignment must be a power of two");
+    throw core::Error(core::ErrorCode::InvalidArgument, "Buffer alignment must be a power of two");
 }
 }  // namespace
 
@@ -87,6 +88,12 @@ void Buffer::reserve(std::size_t new_capacity) {
   if (data_) allocator_->deallocate(data_, capacity_, alignment_);
   data_ = static_cast<std::byte*>(memory);
   capacity_ = new_capacity;
+}
+
+Buffer Buffer::clone() const {
+  Buffer copy(size_, alignment_, allocator_);
+  if (size_ != 0) std::memcpy(copy.data_, data_, size_);
+  return copy;
 }
 
 void Buffer::reset() noexcept {
