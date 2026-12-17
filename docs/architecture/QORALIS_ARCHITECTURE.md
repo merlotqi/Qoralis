@@ -745,50 +745,47 @@ Rules:
 ```text
 Qoralis/
 ├── CMakeLists.txt
-├── cmake/
 ├── docs/
 │   └── architecture/
 │       └── QORALIS_ARCHITECTURE.md
-├── qoralis/                        # Native C++ libraries
-│   ├── core/                       # Foundation: errors, version, IDs, logging
+├── qoralis/                        # Native C++ source tree (single include root)
+│   ├── CMakeLists.txt
+│   ├── core/                       # Foundation: status, version, typed IDs
 │   ├── memory/                     # Allocator, Buffer, BufferView, RefCounted/ref_ptr
-│   ├── math/                       # Eigen-based transforms, bounds, coordinate frames
 │   ├── model/                      # Pure point-cloud core model
-│   ├── npcf/                       # NPCF storage engine: layout, reader/writer, codecs
-│   ├── io/                         # Platform file/async I/O primitives
-│   ├── spatial/                    # Spatial queries, hierarchy, LOD/visibility selection
-│   ├── runtime/                    # Dataset handles, cache, scheduler, streaming, tasks
-│   ├── compute/                    # Dense point-cloud operations
-│   ├── scene/                      # Scene nodes, transforms, camera, visibility
-│   └── adapters/                   # LAS/LAZ, PLY, later E57/COPC
-├── binding/
-│   ├── capi/                       # Stable C ABI
+│   ├── npcf/                       # NPCF storage engine
+│   │   └── detail/                 # Private implementation headers/sources
+│   ├── runtime/                    # Working set, cache, memory budgets, streaming
+│   └── ...                         # math, spatial, compute, scene, adapters as added
+├── binding/                        # Future stable native boundaries
+│   ├── capi/                       # C ABI; public headers under include/qoralis/capi
 │   └── node/                       # Node-API addon
 ├── packages/                       # TypeScript/JavaScript packages
 │   ├── bridge/                     # Typed bridge client and buffer protocol
 │   └── webgpu-renderer/            # WebGPU scene renderer
-├── apps/
-│   └── electron-viewer/            # Reference Electron application
-├── tools/
-│   ├── npcf-cli/                   # Conversion / inspection / verification tools
-│   └── validation-viewer/          # Optional native Vulkan/OpenGL validation renderer
-├── tests/                          # Cross-module and integration tests
+├── apps/                           # Electron applications
+├── tools/                          # Conversion, inspection, validation tools
+├── tests/
+│   ├── CMakeLists.txt
+│   ├── unit/<module>/              # Module unit tests (core, memory, model, npcf, runtime)
+│   └── integration/                # Cross-module and end-to-end tests
 ├── benchmarks/
 ├── third_party/
 └── .clang-format
 ```
 
-Each native module follows a consistent internal layout:
+Internal module headers and implementation files are co-located:
 
 ```text
 qoralis/<module>/
-├── CMakeLists.txt
-├── include/qoralis/<module>/...    # Public C++ headers
-├── src/...                         # Implementation and private headers
-└── tests/...                       # Module-local unit tests
+├── *.hpp                           # Module headers (included as <qoralis/<module>/...>)
+├── *.cpp                           # Module implementation
+└── detail/                         # Private implementation headers/sources
 ```
 
-Module-local unit tests live with the module (as in `qoralis/model/tests`). Cross-module and end-to-end tests live in top-level `tests/`.
+The repository root is the include root. There is no per-module `include/` directory: internal modules are not independently installable SDKs. A separate `include/` layout is reserved for real public boundaries when they exist, such as the future C ABI under `binding/capi/include/qoralis/capi/`.
+
+Unit tests live under `tests/unit/<module>/` and are registered centrally by `tests/CMakeLists.txt`. Cross-module and end-to-end tests live under `tests/integration/`.
 
 ## 11.2 Module Responsibilities and Dependencies
 
@@ -827,33 +824,27 @@ Rules:
 - `binding/capi` wraps stable public interfaces; `binding/node` depends on the C API and Node-API only.
 - TypeScript packages communicate with native code solely through the bridge protocol defined by the Node binding.
 - `tools/validation-viewer` is the only target allowed to depend on Vulkan/OpenGL, and it is never a dependency of libraries.
-- Cross-module includes use only public headers of lower modules; private `src/` headers are never included by another module.
+- Cross-module includes must follow the dependency direction above. Private headers under a module's `detail/` directory must not be included by another module.
 
 ## 11.3 Build Targets
 
+The initial implementation builds a **single `qoralis` static target** containing the core, memory, model, npcf, and runtime modules:
+
 | Target | Kind | Purpose |
 |---|---|---|
-| `qoralis-core` | static | Foundation types and utilities |
-| `qoralis-memory` | static | Allocators, buffers, intrusive reference counting |
-| `qoralis-math` | static | Eigen math, bounds, frames |
-| `qoralis-model` | static | Point-cloud core model (implemented) |
-| `qoralis-npcf` | static | NPCF storage engine |
-| `qoralis-io` | static | Platform I/O primitives |
-| `qoralis-spatial` | static | Spatial queries and selection |
-| `qoralis-runtime` | static | Out-of-core runtime and scene data services |
-| `qoralis-compute` | static | Compute engine and operations |
-| `qoralis-scene` | static | Scene object and transform layer |
-| `qoralis-capi` | shared/static | Stable C ABI |
-| `qoralis-node` | shared module | Node-API addon |
-| `qoralis-npcf-cli` | executable | Conversion/inspection tool |
-| `qoralis-validation-viewer` | executable (optional) | Native validation renderer |
+| `qoralis` | static | Native runtime library aggregating all implemented internal modules |
+| `qoralis-capi` | future shared/static | Stable C ABI |
+| `qoralis-node` | future shared module | Node-API addon loaded by Electron |
+| `qoralis-npcf-cli` | future executable | Conversion/inspection tool |
+| `qoralis-validation-viewer` | future executable (optional) | Native validation renderer |
 
-Libraries are built as static libraries initially to avoid unnecessary shared-library fragmentation; the Node-API addon is the module loaded by Electron.
+Modules are separated by directory and `qoralis::<module>` namespace rather than by CMake targets at this stage. Separate targets are introduced only for real distribution boundaries, such as the C ABI, the Node-API addon, and tools. This avoids both shared-library and static-library fragmentation.
 
 ## 11.4 Coding Conventions
 
 - C++20, CMake, Eigen for internal math.
-- Public headers under `include/qoralis/<module>/`; namespace `qoralis::<module>`.
+- Module headers are co-located under `qoralis/<module>/` and included as `<qoralis/<module>/...>`; namespace `qoralis::<module>`.
+- Implementation details stay in `detail/` inside the owning module; other modules never include them.
 - No Eigen, STL, or template types in the C ABI.
 - Google-based clang-format configuration, column limit 120.
 - Errors are explicit at API boundaries; internals may use exceptions that are converted before crossing C/Node-API boundaries.
@@ -862,8 +853,11 @@ Libraries are built as static libraries initially to avoid unnecessary shared-li
 ## 11.5 Current Implementation Status
 
 - `qoralis/model` contains the initial pure point-cloud core model: grid encoding, attribute schema/columns, SoA positions, point blocks, point cloud container, and floating-origin local frames.
-- `qoralis/memory` contains only initial buffer header sketches; allocator and `ref_ptr` infrastructure are pending.
-- `qoralis/core`, `qoralis/math`, `qoralis/io` are placeholders.
+- `qoralis/memory` contains the initial memory foundation: aligned allocator interface and system allocator, move-only `Buffer`, const-correct `BufferView`/`ConstBufferView`, and intrusive `RefCounted`/`ref_ptr`. Weak references remain deferred.
+- `qoralis/core` contains initial foundation types: explicit `Status`/`ErrorCode`, `Version`, and strongly typed `Id`/`IdGenerator`.
+- `qoralis/npcf` contains an initial generic NPCF 0.2 storage engine: explicit schema/header/node/column serialization, memory-bounded external Morton sorting, block/column reader-writer access, previews, paged PointId reverse index, optional LZ4 compression, verification, and atomic publishing.
+- `qoralis/runtime` contains the initial out-of-core data runtime: category-based `MemoryManager` budgets, reference-counted `ResidentBlock` accounting, and a thread-safe bounded LRU `BlockCache` with pinning-aware eviction.
+- All implemented modules are compiled into the single `qoralis` static library target and tested through `tests/unit/<module>/`.
 - `build-out/` holds a standalone 0.1 NPCF prototype (format, LAS adapter, CLI, viewer) used as the reference for the production NPCF storage engine.
 - NPCF format and storage details are specified in [NPCF.md](NPCF.md).
 
@@ -879,9 +873,9 @@ Libraries are built as static libraries initially to avoid unnecessary shared-li
 
 ## Phase 1 — Foundation and Core Model
 
-- Implement `qoralis-core`, `qoralis-memory`, and `qoralis-math` foundations.
+- Implement `qoralis/core`, `qoralis/memory`, and `qoralis/math` foundations.
 - Implement allocator abstraction, buffer ownership, and `ref_ptr`.
-- Finalize and test `qoralis-model`.
+- Finalize and test `qoralis/model`.
 
 ## Phase 2 — NPCF Storage Engine
 
